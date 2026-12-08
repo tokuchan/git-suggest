@@ -50,6 +50,12 @@ def test_default_changelog_grounding_enabled() -> None:
     assert Config().changelog_grounding_enabled is True
 
 
+def test_default_clue_db_path_is_under_xdg_data_home() -> None:
+    """The clue store defaults to ~/.local/share/git-suggest/clues.db, per ADR 0020."""
+    expected = Path.home() / ".local" / "share" / "git-suggest" / "clues.db"
+    assert Config().clue_db_path == expected
+
+
 # Only fields with simple, independently-generatable values are exercised here;
 # backend_commands is a dict and covered separately if needed.
 _OVERRIDABLE_FIELDS = st.fixed_dictionaries(

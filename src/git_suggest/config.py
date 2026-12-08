@@ -35,6 +35,7 @@ class Config(BaseModel):
     body_wrap_width: int = 72
     changelog_entry_indent: int = 4
     changelog_grounding_enabled: bool = True
+    clue_db_path: Path = Path.home() / ".local" / "share" / "git-suggest" / "clues.db"
 
 
 def default_config_path() -> Path:
