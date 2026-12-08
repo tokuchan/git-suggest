@@ -37,6 +37,33 @@ def list_files(cwd: Path | None = None) -> str:
     return run_git("ls-files", cwd=cwd)
 
 
+def cap_listing(listing: str, max_chars: int) -> tuple[str, int]:
+    """Keep whole leading lines of listing within max_chars; return (kept, omitted line count).
+
+    A max_chars of 0 or less means unlimited.
+    """
+    if max_chars <= 0 or len(listing) <= max_chars:
+        return listing, 0
+    lines = listing.splitlines(keepends=True)
+    kept: list[str] = []
+    used = 0
+    for line in lines:
+        if used + len(line) > max_chars:
+            break
+        kept.append(line)
+        used += len(line)
+    return "".join(kept), len(lines) - len(kept)
+
+
+def capped_file_listing(config: Config, cwd: Path | None = None) -> str:
+    """Return the tracked-file listing, truncated per config with a note saying so."""
+    kept, omitted = cap_listing(list_files(cwd=cwd), config.context_file_listing_max_chars)
+    if omitted:
+        logger.warning("Tracked-file listing truncated; %d files omitted", omitted)
+        return f"{kept}... (listing truncated; {omitted} files omitted)\n"
+    return kept
+
+
 def recent_log(count: int, cwd: Path | None = None) -> str:
     """Return the last `count` commit subjects (`git log --oneline`)."""
     return run_git("log", "--oneline", f"-{count}", cwd=cwd)
@@ -48,7 +75,7 @@ def gather_context(config: Config, cwd: Path | None = None) -> str:
     sections = []
     if config.context_include_file_listing:
         logger.debug("Including tracked-file listing in context")
-        sections.append(f"# Tracked files\n{list_files(cwd=cwd)}")
+        sections.append(f"# Tracked files\n{capped_file_listing(config, cwd=cwd)}")
     if config.context_include_readme:
         readme = find_readme(cwd=cwd)
         if readme:

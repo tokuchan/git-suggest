@@ -5,6 +5,7 @@ import subprocess
 import pytest
 
 from git_suggest.backends import (
+    BackendError,
     bare_stdin_args,
     claude_args,
     get_backend_runner,
@@ -73,3 +74,36 @@ def test_get_backend_runner_returns_none_when_unavailable(
     """get_backend_runner returns None when no configured backend resolves."""
     monkeypatch.setattr("git_suggest.backends.is_available", lambda command: False)
     assert get_backend_runner(Config()) is None
+
+
+def test_invoke_backend_failure_raises_backend_error_with_stderr(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A non-zero backend exit raises BackendError carrying its command, status and stderr."""
+
+    def fake_run(args: list[str], **kwargs: object) -> subprocess.CompletedProcess:
+        raise subprocess.CalledProcessError(
+            1, args, output="partial out", stderr="Request exceeds the model's prompt budget"
+        )
+
+    monkeypatch.setattr("git_suggest.backends.subprocess.run", fake_run)
+    run = invoke_backend("copilot", "copilot")
+    with pytest.raises(BackendError) as excinfo:
+        run("prompt")
+    message = str(excinfo.value)
+    assert "copilot" in message
+    assert "exit status 1" in message
+    assert "Request exceeds the model's prompt budget" in message
+
+
+def test_invoke_backend_failure_message_mentions_prompt_size(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """BackendError says how large the prompt was, since size is the usual failure cause."""
+
+    def fake_run(args: list[str], **kwargs: object) -> subprocess.CompletedProcess:
+        raise subprocess.CalledProcessError(2, args, output="", stderr="")
+
+    monkeypatch.setattr("git_suggest.backends.subprocess.run", fake_run)
+    with pytest.raises(BackendError, match="12 chars"):
+        invoke_backend("claude", "claude")("x" * 12)

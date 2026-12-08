@@ -17,6 +17,19 @@ from git_suggest.config import Config
 logger = logging.getLogger(__name__)
 
 
+class BackendError(Exception):
+    """An AI backend CLI exited non-zero; the message carries its stderr."""
+
+
+def describe_failure(name: str, exc: subprocess.CalledProcessError, prompt_chars: int) -> str:
+    """Render a readable failure message: backend, exit status, prompt size, and stderr."""
+    detail = (exc.stderr or exc.stdout or "").strip() or "(no output)"
+    return (
+        f"AI backend {name!r} failed with exit status {exc.returncode} "
+        f"(prompt was {prompt_chars} chars):\n{detail}"
+    )
+
+
 def is_available(command: str) -> bool:
     """Return True if command resolves to an executable on PATH."""
     return shutil.which(command) is not None
@@ -79,9 +92,12 @@ def invoke_backend(name: str, command: str) -> Callable[[str], str]:
     def run(prompt: str) -> str:
         """Invoke the backend, feeding prompt via stdin, and return its stdout."""
         logger.info("Sending prompt to backend %r (%d chars)", name, len(prompt))
-        result = subprocess.run(
-            build_args(command), input=prompt, capture_output=True, text=True, check=True
-        )
+        try:
+            result = subprocess.run(
+                build_args(command), input=prompt, capture_output=True, text=True, check=True
+            )
+        except subprocess.CalledProcessError as exc:
+            raise BackendError(describe_failure(name, exc, len(prompt))) from exc
         logger.info("Received response from backend %r (%d chars)", name, len(result.stdout))
         return result.stdout
 

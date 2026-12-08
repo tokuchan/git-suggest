@@ -82,9 +82,22 @@ applies), rejecting values that try to escape that directory. Mutually
 exclusive with `-o`/`--output-path`.
 _Avoid_: git-dir path, repo path
 
+**Clue**:
+A short piece of free text left by an agent or person, stored in the clue
+store, that `draft` includes in its prompt as author-supplied intent
+(ADR 0020). Attached to a repo and optionally a path prefix; either durable
+or one-shot (expires once a later HEAD shows a commit used it). Never
+ground truth for `affected_file` (ADR 0018 still applies).
+_Avoid_: note, hint, handoff
+
+**Clue store**:
+The SQLite file `~/.local/share/git-suggest/clues.db` holding clues.
+_Avoid_: clue database, cache
+
 ## Subcommands
 
 **scan**: produces a scan report from staged changes.
 **draft**: turns a scan report (plus repo context) into a draft document via an AI backend.
 **render**: turns a draft document into a final commit message, or (with `--changelog-only`) just the Keep a Changelog body fragment.
+**clue**: manages clues (`add`, `list`, `rm`, `clear`); no subcommand prints short read-only help.
 **git-suggest** (bare): chains scan → draft → render, printing to stdout by default; `--edit` opens `git commit -e -F -`, `--commit` runs `git commit -F -` non-interactively.

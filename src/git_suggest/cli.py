@@ -19,7 +19,7 @@ import click
 from rich.console import Console
 from rich.panel import Panel
 
-from git_suggest.backends import get_backend_runner
+from git_suggest.backends import BackendError, get_backend_runner
 from git_suggest.config import Config, get_config
 from git_suggest.draft import run_draft
 from git_suggest.logging_utils import (
@@ -197,7 +197,19 @@ def require_backend_runner(config: Config) -> Callable[[str], str]:
         raise click.ClickException(
             "No configured AI backend (claude/copilot/opencode) found on PATH."
         )
-    return runner
+    return as_click_errors(runner)
+
+
+def as_click_errors(runner: Callable[[str], str]) -> Callable[[str], str]:
+    """Wrap a backend runner so BackendError surfaces as a readable ClickException."""
+
+    def run(prompt: str) -> str:
+        try:
+            return runner(prompt)
+        except BackendError as exc:
+            raise click.ClickException(str(exc)) from exc
+
+    return run
 
 
 def draft_document_from_scan(scan_report: str, config: Config) -> DraftDocument:

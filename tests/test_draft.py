@@ -10,6 +10,7 @@ from git_suggest.config import Config
 from git_suggest.draft import (
     build_length_retry_prompt,
     build_prompt,
+    cap_listing,
     drop_ungrounded_changelog_entries,
     enforce_subject_length,
     extract_json_object,
@@ -68,6 +69,33 @@ def test_gather_context_omits_disabled_sections(repo: Path) -> None:
     assert "# README" not in context
     assert "# Tracked files" not in context
     assert "# Recent commits" in context
+
+
+def test_gather_context_caps_file_listing(repo: Path) -> None:
+    """gather_context truncates an oversized file listing and says how much was omitted."""
+    for i in range(50):
+        (repo / f"extra_{i:02d}.txt").write_text("x\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "more files")
+    context = gather_context(Config(context_file_listing_max_chars=60), cwd=repo)
+    listing = context.split("# README")[0]
+    assert len(listing) < 400
+    assert "listing truncated" in listing
+    assert "files omitted" in listing
+
+
+def test_gather_context_keeps_small_file_listing_whole(repo: Path) -> None:
+    """gather_context leaves a file listing under the cap untouched."""
+    context = gather_context(Config(), cwd=repo)
+    assert "truncated" not in context
+
+
+def test_cap_text_never_cuts_mid_line() -> None:
+    """cap_listing keeps whole lines only, within the character budget."""
+    text = "aaaa\nbbbb\ncccc\ndddd\n"
+    kept, omitted = cap_listing(text, 10)
+    assert kept == "aaaa\nbbbb\n"
+    assert omitted == 2
 
 
 def test_build_prompt_includes_schema_context_and_scan_report() -> None:

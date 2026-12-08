@@ -4,10 +4,12 @@ import json
 import subprocess
 from pathlib import Path
 
+import click
 import pytest
 from click.testing import CliRunner
 
 from git_suggest.cli import commit_with_message, main
+from git_suggest.config import Config
 from git_suggest.model import ChangelogSections, CommitType, DraftDocument
 
 
@@ -411,3 +413,17 @@ def test_draft_command_short_circuits_with_empty_input(monkeypatch: pytest.Monke
     assert result.exit_code == 0
     assert called["backend"] is False
     assert "No staged changes" in result.output
+
+
+def test_backend_failure_is_a_clean_click_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A BackendError from the runner surfaces as a readable error, not a traceback."""
+    from git_suggest.backends import BackendError
+    from git_suggest.cli import require_backend_runner
+
+    def failing(prompt: str) -> str:
+        raise BackendError("backend 'copilot' failed: prompt budget exceeded")
+
+    monkeypatch.setattr("git_suggest.cli.get_backend_runner", lambda config: failing)
+    runner = require_backend_runner(Config())
+    with pytest.raises(click.ClickException, match="prompt budget exceeded"):
+        runner("p")

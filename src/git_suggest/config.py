@@ -27,6 +27,7 @@ class Config(BaseModel):
     context_include_readme: bool = True
     context_include_file_listing: bool = True
     context_log_line_count: int = 20
+    context_file_listing_max_chars: int = 20000  # 0 means unlimited
     output_style: str = "auto"  # one of: auto, always, never
     subject_max_length: int = 72
     subject_preferred_length: int = 50
