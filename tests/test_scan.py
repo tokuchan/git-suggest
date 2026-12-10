@@ -14,6 +14,7 @@ from git_suggest.scan import (
     format_subject_budget_line,
     has_staged_changes,
     parse_numstat_line,
+    repo_toplevel,
     staged_files,
     subject_budget,
 )
@@ -166,3 +167,17 @@ def test_absolute_git_dir_resolves_submodule_to_modules_subdir(tmp_path: Path) -
 
     submodule_dir = superproject / "sub"
     assert absolute_git_dir(cwd=submodule_dir) == (superproject / ".git" / "modules" / "sub")
+
+
+def test_repo_toplevel_returns_the_realpath_of_the_working_tree(repo: Path) -> None:
+    """repo_toplevel is the working tree root, even when asked from a subdirectory."""
+    (repo / "sub").mkdir()
+    assert repo_toplevel(cwd=repo / "sub") == repo.resolve()
+
+
+def test_repo_toplevel_distinguishes_a_linked_worktree(repo: Path, tmp_path: Path) -> None:
+    """A linked worktree's toplevel is its own directory, not the main checkout (ADR 0020)."""
+    worktree = tmp_path / "linked"
+    _git(repo, "worktree", "add", "-q", str(worktree), "-b", "other")
+    assert repo_toplevel(cwd=worktree) == worktree.resolve()
+    assert repo_toplevel(cwd=worktree) != repo_toplevel(cwd=repo)

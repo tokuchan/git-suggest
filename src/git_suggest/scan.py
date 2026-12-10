@@ -97,6 +97,15 @@ def absolute_git_dir(cwd: Path | None = None) -> Path:
     return Path(run_git("rev-parse", "--absolute-git-dir", cwd=cwd).strip())
 
 
+def repo_toplevel(cwd: Path | None = None) -> Path:
+    """Return the realpath of the current working tree's root (`git rev-parse --show-toplevel`).
+
+    Keyed per working tree, so a linked worktree is distinct from its main
+    checkout (ADR 0020).
+    """
+    return Path(run_git("rev-parse", "--show-toplevel", cwd=cwd).strip()).resolve()
+
+
 def subject_budget(reference: str | None, config: Config) -> tuple[int, int]:
     """Return (max, preferred) subject-length budget, reduced by the reference prefix's length.
 

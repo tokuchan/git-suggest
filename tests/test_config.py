@@ -5,7 +5,13 @@ from pathlib import Path
 from hypothesis import given
 from hypothesis import strategies as st
 
-from git_suggest.config import Config, load_config, merge_overrides, read_overrides
+from git_suggest.config import (
+    Config,
+    clue_store_path,
+    load_config,
+    merge_overrides,
+    read_overrides,
+)
 
 
 def test_read_overrides_missing_file_returns_empty(tmp_path: Path) -> None:
@@ -75,3 +81,16 @@ def test_merge_overrides_property_every_override_wins(overrides: dict) -> None:
     merged = merge_overrides(Config(), overrides)
     for key, value in overrides.items():
         assert getattr(merged, key) == value
+
+
+def test_clue_store_path_expands_a_toml_override(tmp_path: Path) -> None:
+    """A TOML clue_db_path string (possibly with ~) resolves to a usable absolute Path."""
+    path = tmp_path / "config.toml"
+    path.write_text('clue_db_path = "~/somewhere/clues.db"\n')
+    config = load_config(path)
+    assert clue_store_path(config) == Path.home() / "somewhere" / "clues.db"
+
+
+def test_clue_store_path_of_the_default_is_the_default_path() -> None:
+    """With no override, clue_store_path is just the default location."""
+    assert clue_store_path(Config()) == Config().clue_db_path

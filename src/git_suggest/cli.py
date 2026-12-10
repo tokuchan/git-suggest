@@ -10,9 +10,12 @@ from __future__ import annotations
 
 import logging
 import os
+import posixpath
+import sqlite3
 import subprocess
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import closing, contextmanager
 from pathlib import Path
 
 import click
@@ -20,7 +23,15 @@ from rich.console import Console
 from rich.panel import Panel
 
 from git_suggest.backends import BackendError, get_backend_runner
-from git_suggest.config import Config, get_config
+from git_suggest.clues import (
+    Clue,
+    add_clue,
+    clear_clues,
+    list_clues,
+    open_store,
+    remove_clues,
+)
+from git_suggest.config import Config, clue_store_path, get_config
 from git_suggest.draft import run_draft
 from git_suggest.logging_utils import (
     log_output_context,
@@ -30,7 +41,7 @@ from git_suggest.logging_utils import (
 )
 from git_suggest.model import DraftDocument
 from git_suggest.render import render_changelog_only, render_commit_message
-from git_suggest.scan import absolute_git_dir, build_scan_report, current_branch
+from git_suggest.scan import absolute_git_dir, build_scan_report, current_branch, repo_toplevel
 
 logger = logging.getLogger(__name__)
 
@@ -100,10 +111,15 @@ overridable there):
                                  under its own bullet label line (default: 4)
   changelog_grounding_enabled    drop changelog entries whose affected_file
                                  wasn't actually staged (default: true)
+  clue_db_path                   SQLite clue store location
+                                 (default: ~/.local/share/git-suggest/clues.db)
 """
 
 
 _NO_STAGED_CHANGES_MESSAGE = "No staged changes found; stage something first (`git add`)."
+_CLUE_DEFAULT_HELP = """clue add -m TEXT   leave a clue for the next commit message (writes)
+clue list          show this repo's clues (read-only)
+Try: git-suggest clue --help"""
 
 
 def _normalize_dash(path: Path | None) -> Path | None:
@@ -312,6 +328,9 @@ def main(
 
     Each of scan/draft/render can also be run and composed on its own, e.g.
     `git-suggest scan | git-suggest draft | git-suggest render`.
+
+    Use `git-suggest clue add -m TEXT` to leave a note about why a change was
+    made, for the next commit message (see `git-suggest clue --help`).
     """
     level = verbosity_to_level(verbose, quiet)
     set_level(level)
@@ -429,3 +448,147 @@ def render_command(
                 indent=config.changelog_entry_indent,
             )
     write_output(text, resolved_output, append)
+
+
+@main.group("clue", invoke_without_command=True)
+@click.pass_context
+def clue_group(ctx: click.Context) -> None:
+    """Leave, list and remove clues: short notes on why a change was made (ADR 0020).
+
+    \b
+    One-shot clues (default) expire after a commit uses them; --durable ones
+    stay until removed. Clues are scoped to the current repo (each worktree
+    separately), optionally narrowed with --path to a repo-relative prefix.
+    They shape wording and commit type, never which files are credited.
+    Run with no subcommand for a short, read-only summary.
+    """
+    if ctx.invoked_subcommand is None:
+        click.echo(_CLUE_DEFAULT_HELP)
+
+
+def clue_repo_key() -> str:
+    """Return the current working tree's root as the clue repo key, or a clean click error."""
+    try:
+        return str(repo_toplevel())
+    except (subprocess.CalledProcessError, FileNotFoundError) as exc:
+        raise click.ClickException("clue commands must run inside a git repository.") from exc
+
+
+@contextmanager
+def existing_clue_store() -> Iterator[sqlite3.Connection | None]:
+    """Yield the clue store's connection, or None (creating nothing) if there is no store yet."""
+    db_path = clue_store_path(get_config())
+    if not db_path.is_file():
+        yield None
+        return
+    with closing(open_store(db_path)) as conn:
+        yield conn
+
+
+def resolve_clue_text(message: str | None, file_path: Path | None) -> str:
+    """Pick the clue text from -m, --file or stdin (in that exclusive order); reject blank text."""
+    if message is not None and file_path is not None:
+        raise click.UsageError("--message and --file are mutually exclusive.")
+    if message is not None:
+        text = message
+    elif file_path is not None:
+        text = file_path.read_text()
+    else:
+        text = sys.stdin.read()
+    if not text.strip():
+        raise click.UsageError("Clue text is empty.")
+    return text.strip()
+
+
+def normalize_clue_path(value: str | None) -> str | None:
+    """Normalise --path into a clean repo-relative path ('.' or None means the whole repo).
+
+    Raises click.UsageError for an absolute path or one that escapes the repo.
+    """
+    if value is None:
+        return None
+    normalized = posixpath.normpath(value)
+    if posixpath.isabs(normalized) or normalized == ".." or normalized.startswith("../"):
+        raise click.UsageError(
+            f"--path must be a repo-relative path inside the repo, got {value!r}."
+        )
+    return None if normalized == "." else normalized
+
+
+@clue_group.command("add")
+@click.option("-m", "--message", "message", default=None, help="Clue text.")
+@click.option(
+    "--file",
+    "file_path",
+    type=click.Path(path_type=Path, exists=True, dir_okay=False),
+    help="Read the clue text from FILE (default: stdin when -m is absent).",
+)
+@click.option("--path", "clue_path", default=None, help="Scope to a repo-relative path prefix.")
+@click.option("--durable", is_flag=True, help="Keep the clue until removed (default: one-shot).")
+@click.option("--source", default=None, help="Free-text author tag, e.g. an agent name.")
+def clue_add_command(
+    message: str | None,
+    file_path: Path | None,
+    clue_path: str | None,
+    durable: bool,
+    source: str | None,
+) -> None:
+    """Add a clue for the current repo."""
+    text = resolve_clue_text(message, file_path)
+    scope = normalize_clue_path(clue_path)
+    repo = clue_repo_key()
+    with closing(open_store(clue_store_path(get_config()))) as conn:
+        clue_id = add_clue(conn, repo, text, path=scope, durable=durable, source=source)
+    click.echo(f"Added clue {clue_id}.")
+
+
+def format_clue(clue: Clue) -> str:
+    """Render one clue as a header line (id, lifetime, scope, source) plus its indented body."""
+    tags = [f"[{'durable' if clue.durable else 'one-shot'}]"]
+    if clue.path:
+        tags.append(f"path={clue.path}")
+    if clue.source:
+        tags.append(f"source={clue.source}")
+    body = "\n".join(f"    {line}" for line in clue.body.splitlines())
+    return f"{clue.id} {' '.join(tags)}\n{body}"
+
+
+@clue_group.command("list")
+def clue_list_command() -> None:
+    """List the current repo's clues."""
+    repo = clue_repo_key()
+    with existing_clue_store() as conn:
+        clues = [] if conn is None else list_clues(conn, repo)
+    if not clues:
+        click.echo("No clues for this repo.")
+    for clue in clues:
+        click.echo(format_clue(clue))
+
+
+@clue_group.command("rm")
+@click.argument("ids", type=int, nargs=-1, required=True)
+def clue_rm_command(ids: tuple[int, ...]) -> None:
+    """Remove clues by id (only ones belonging to the current repo)."""
+    repo = clue_repo_key()
+    with existing_clue_store() as conn:
+        known = set() if conn is None else {clue.id for clue in list_clues(conn, repo)}
+        unknown = [clue_id for clue_id in ids if clue_id not in known]
+        if unknown:
+            listed = ", ".join(str(clue_id) for clue_id in unknown)
+            raise click.ClickException(
+                f"No clue(s) with id {listed} in this repo; nothing removed."
+            )
+        remove_clues(conn, ids)
+    click.echo(f"Removed {len(set(ids))} clue(s).")
+
+
+@clue_group.command("clear")
+def clue_clear_command() -> None:
+    """Remove every clue for the current repo."""
+    repo = clue_repo_key()
+    count = 0
+    with existing_clue_store() as conn:
+        if conn is not None:
+            count = len(list_clues(conn, repo))
+            clear_clues(conn, repo)
+    click.echo(f"Cleared {count} clue(s).")

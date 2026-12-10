@@ -38,6 +38,15 @@ class Config(BaseModel):
     clue_db_path: Path = Path.home() / ".local" / "share" / "git-suggest" / "clues.db"
 
 
+def clue_store_path(config: Config) -> Path:
+    """Return the clue store path as an absolute-ish Path, expanding `~`.
+
+    A TOML override arrives as a plain string (merge_overrides doesn't
+    validate), so coerce here rather than trusting the field's type.
+    """
+    return Path(config.clue_db_path).expanduser()
+
+
 def default_config_path() -> Path:
     """Return the default config file path, ~/.config/git-suggest/config.toml."""
     return Path.home() / ".config" / "git-suggest" / "config.toml"

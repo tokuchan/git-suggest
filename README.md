@@ -74,6 +74,33 @@ git-suggest -R LAZYGIT_PENDING_COMMIT
 `PATH` must be relative and can't `..` its way out of that directory;
 `-o/--output-path` and `-R/--output-repo-path` are mutually exclusive.
 
+## Clues
+
+A **clue** is a short note an agent (or you) leaves for the *next* commit
+message, saying *why* a change was made, which a diff can't show. `draft`
+will fold clues into its prompt as author-supplied intent (ADR 0020).
+
+```sh
+git-suggest clue add -m "Reverts formatting only; no logic change."
+git-suggest clue add --path src/a --durable --source my-agent -m "..."
+echo "long note" | git-suggest clue add     # text from stdin, or --file F
+git-suggest clue list                       # this repo's clues
+git-suggest clue rm 3 4                     # by id
+git-suggest clue clear                      # everything for this repo
+```
+
+- **One-shot** (default): meant for one commit. Once a draft has used it, it
+  expires after HEAD moves on. **Durable** (`--durable`): stays until removed.
+- **Scope**: the repo you run it in (each linked worktree is its own scope),
+  optionally narrowed with `--path` to a repo-relative path prefix, matched
+  by path segment (`src/a` covers `src/a/x.py`, not `src/ab/x.py`).
+- Clues shape wording and commit type only; they are never a source for
+  which files a changelog entry names (ADR 0018).
+- Running `git-suggest clue` alone prints a short help and changes nothing.
+
+The store is `~/.local/share/git-suggest/clues.db`, relocatable with the
+`clue_db_path` setting.
+
 ## Subject and body length
 
 The rendered subject line (reference prefix + `type(scope): description`)
@@ -118,6 +145,7 @@ subject_max_length = 72
 subject_preferred_length = 50
 subject_retry_attempts = 3
 body_wrap_width = 72
+clue_db_path = "~/.local/share/git-suggest/clues.db"
 ```
 
 ## Development
