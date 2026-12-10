@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from git_suggest.clues import Clue
 from git_suggest.config import Config
 from git_suggest.draft import (
     build_length_retry_prompt,
@@ -22,7 +23,13 @@ from git_suggest.draft import (
     run_draft,
     staged_files_in_report,
 )
-from git_suggest.model import ChangelogEntry, ChangelogSections, CommitType, DraftDocument
+from git_suggest.model import (
+    ChangelogEntry,
+    ChangelogSections,
+    CommitType,
+    DraftDocument,
+    sections_of,
+)
 
 
 def _git(cwd: Path, *args: str) -> None:
@@ -334,3 +341,108 @@ def test_enforce_subject_length_falls_back_to_shortest_after_exhausting_attempts
 
     result = enforce_subject_length(doc, runner, max_len=5, preferred_len=1, attempts=3)
     assert result.description == "bbbbbbbbbb"
+
+
+def _draft_json_for_file(affected_file: str) -> str:
+    """A draft response whose single changelog entry names `affected_file`."""
+    return _draft_json().replace("src/app.py", affected_file)
+
+
+def _clue(body: str, path: str | None = None, clue_id: int = 1) -> Clue:
+    """A Clue row for prompt tests; only body and path matter there."""
+    return Clue(
+        id=clue_id,
+        repo="/repo",
+        path=path,
+        body=body,
+        source=None,
+        durable=False,
+        created_at="2026-12-10T00:00:00+00:00",
+        used_at_head=None,
+    )
+
+
+def _clues_section(prompt: str) -> str:
+    """The text of the prompt's Clues section (between its header and the next one)."""
+    return prompt.split("# Clues")[1].split("Project context:")[0]
+
+
+def test_build_prompt_without_clues_has_no_clues_section() -> None:
+    """With no clues the prompt carries no Clues section at all."""
+    assert "Clues" not in build_prompt("## a.py\n+x", "ctx")
+
+
+def test_build_prompt_includes_clue_text_in_a_clues_section() -> None:
+    """A clue's text appears in a distinct Clues section of the prompt."""
+    prompt = build_prompt("## a.py\n+x", "ctx", clues=[_clue("Formatting revert only.")])
+    assert "Formatting revert only." in _clues_section(prompt)
+
+
+def test_clues_section_says_clues_are_intent_not_a_source_for_affected_file() -> None:
+    """The Clues section labels clues as author-supplied intent and bars them as a file source."""
+    prompt = build_prompt("## a.py\n+x", "ctx", clues=[_clue("Why I did it.")])
+    section = _clues_section(prompt).lower()
+    assert "author-supplied" in section
+    assert "affected_file" in section
+    assert "never" in section
+
+
+def test_clues_section_says_clues_may_inform_wording_and_type() -> None:
+    """The section says what clues may influence: description, change_statement wording, type."""
+    section = _clues_section(build_prompt("## a.py\n+x", "ctx", clues=[_clue("x")]))
+    for allowed in ("description", "change_statement", "type"):
+        assert allowed in section
+
+
+def test_clues_section_shows_a_path_scope_and_indents_multiline_bodies() -> None:
+    """A scoped clue shows its path; continuation lines of a multi-line body stay in the bullet."""
+    clue = _clue("First line.\nSecond line.", path="src/a")
+    section = _clues_section(build_prompt("## a.py\n+x", "ctx", clues=[clue]))
+    assert "- First line. (about src/a)" in section
+    assert "\n  Second line." in section
+    assert "\nSecond line." not in section
+
+
+def test_clues_come_before_project_context_and_staged_changes() -> None:
+    """The Clues section sits ahead of the background context and the diff."""
+    prompt = build_prompt("## a.py\n+x", "ctx", clues=[_clue("x")])
+    assert (
+        prompt.index("# Clues") < prompt.index("Project context:") < prompt.index("Staged changes:")
+    )
+
+
+def test_run_draft_puts_given_clues_in_the_prompt(repo: Path) -> None:
+    """Clues handed to run_draft reach the backend's prompt."""
+    captured_prompts = []
+
+    def fake_runner(prompt: str) -> str:
+        captured_prompts.append(prompt)
+        return _draft_json()
+
+    run_draft(
+        "## src/app.py\n+x",
+        fake_runner,
+        Config(),
+        cwd=repo,
+        clues=[_clue("Fixes the retry loop.")],
+    )
+    assert "Fixes the retry loop." in _clues_section(captured_prompts[0])
+
+
+def test_a_clue_naming_an_unstaged_file_never_yields_a_changelog_entry_for_it(
+    repo: Path,
+) -> None:
+    """ADR 0018 still holds: even a clue-inspired entry for an unstaged file is dropped."""
+    clue = _clue("Also touched secret.py, which fixes the real bug.")
+
+    def fake_runner(prompt: str) -> str:
+        assert "secret.py" in prompt  # the clue really did reach the model
+        return _draft_json_for_file("secret.py")
+
+    doc = run_draft("## src/app.py\n+x", fake_runner, Config(), cwd=repo, clues=[clue])
+    assert doc.changelog.fixed == []
+    assert all(
+        entry.affected_file != "secret.py"
+        for _, entries in sections_of(doc.changelog)
+        for entry in entries
+    )

@@ -2,7 +2,9 @@
 
 import sqlite3
 import string
+import subprocess
 import tempfile
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -12,10 +14,13 @@ from hypothesis import strategies as st
 from git_suggest.clues import (
     add_clue,
     clear_clues,
+    delete_used_clues,
     expire_stale,
     list_clues,
+    load_draft_clues,
     mark_used,
     open_store,
+    record_clues_used,
     remove_clues,
     select_clues,
 )
@@ -228,3 +233,100 @@ def test_expire_stale_is_scoped_to_repo(conn: sqlite3.Connection) -> None:
     mark_used(conn, [other_id], head="old-sha")
     expire_stale(conn, repo="/repo", head="new-sha")
     assert len(list_clues(conn, repo="/other-repo")) == 1
+
+
+def _git(cwd: Path, *args: str) -> str:
+    result = subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True)
+    return result.stdout.strip()
+
+
+@pytest.fixture
+def git_repo(tmp_path: Path) -> Path:
+    """A real git repo with one commit, so it has a HEAD; its clue store is db_path(git_repo)."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-q")
+    _git(repo, "config", "user.email", "test@example.com")
+    _git(repo, "config", "user.name", "Test")
+    (repo / "a.txt").write_text("a\n")
+    _git(repo, "add", "a.txt")
+    _git(repo, "commit", "-q", "-m", "initial")
+    return repo
+
+
+def db_path(repo: Path) -> Path:
+    """Where the tests keep the clue store for `repo`: beside it, never the real store."""
+    return repo.parent / "clues.db"
+
+
+def _add(repo: Path, body: str, **kwargs: object) -> int:
+    with closing(open_store(db_path(repo))) as store:
+        return add_clue(store, str(repo.resolve()), body, **kwargs)
+
+
+def _all(repo: Path) -> list:
+    with closing(open_store(db_path(repo))) as store:
+        return list_clues(store, str(repo.resolve()))
+
+
+def test_load_draft_clues_with_no_store_returns_nothing_and_creates_no_file(
+    git_repo: Path,
+) -> None:
+    """A missing store means no clues, and merely looking must not create it."""
+    assert load_draft_clues(db_path(git_repo), ["a.txt"], cwd=git_repo) == []
+    assert not db_path(git_repo).exists()
+
+
+def test_load_draft_clues_selects_repo_wide_and_matching_path_clues(git_repo: Path) -> None:
+    """Repo-wide clues and clues whose path prefixes a staged file are loaded; others aren't."""
+    _add(git_repo, "wide")
+    _add(git_repo, "matching", path="src")
+    _add(git_repo, "unrelated", path="docs")
+    clues = load_draft_clues(db_path(git_repo), ["src/x.py"], cwd=git_repo)
+    assert sorted(clue.body for clue in clues) == ["matching", "wide"]
+
+
+def test_load_draft_clues_expires_one_shot_clues_used_at_an_older_head(git_repo: Path) -> None:
+    """A one-shot clue used at a previous HEAD is expired before selection (lazy HEAD check)."""
+    stale_id = _add(git_repo, "stale")
+    with closing(open_store(db_path(git_repo))) as store:
+        mark_used(store, [stale_id], "0" * 40)  # not the current HEAD
+    assert load_draft_clues(db_path(git_repo), ["a.txt"], cwd=git_repo) == []
+    assert _all(git_repo) == []
+
+
+def test_load_draft_clues_outside_a_repo_returns_nothing(tmp_path: Path) -> None:
+    """With no git repository there is no repo key, so there are simply no clues."""
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    with closing(open_store(tmp_path / "clues.db")) as store:
+        add_clue(store, "/anything", "x")
+    assert load_draft_clues(tmp_path / "clues.db", ["a.txt"], cwd=plain) == []
+
+
+def test_record_clues_used_stamps_one_shot_clues_with_head_and_skips_durable(
+    git_repo: Path,
+) -> None:
+    """Using one-shot clues records HEAD on them; durable clues are left untouched."""
+    one_shot_id = _add(git_repo, "once")
+    durable_id = _add(git_repo, "forever", durable=True)
+    used = load_draft_clues(db_path(git_repo), ["a.txt"], cwd=git_repo)
+    record_clues_used(db_path(git_repo), used, cwd=git_repo)
+    by_id = {clue.id: clue for clue in _all(git_repo)}
+    assert by_id[one_shot_id].used_at_head == _git(git_repo, "rev-parse", "HEAD")
+    assert by_id[durable_id].used_at_head is None
+
+
+def test_record_clues_used_with_nothing_used_creates_no_store(git_repo: Path) -> None:
+    """Recording an empty selection must not create the store file."""
+    record_clues_used(db_path(git_repo), [], cwd=git_repo)
+    assert not db_path(git_repo).exists()
+
+
+def test_delete_used_clues_removes_one_shot_but_keeps_durable(git_repo: Path) -> None:
+    """After a successful commit the used one-shot clues go; durable ones stay."""
+    _add(git_repo, "once")
+    durable_id = _add(git_repo, "forever", durable=True)
+    used = load_draft_clues(db_path(git_repo), ["a.txt"], cwd=git_repo)
+    delete_used_clues(db_path(git_repo), used)
+    assert [clue.id for clue in _all(git_repo)] == [durable_id]

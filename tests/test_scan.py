@@ -10,6 +10,7 @@ from git_suggest.scan import (
     absolute_git_dir,
     build_scan_report,
     current_branch,
+    current_head,
     diff_files,
     format_binary_entry,
     format_subject_budget_line,
@@ -181,3 +182,21 @@ def test_repo_toplevel_distinguishes_a_linked_worktree(repo: Path, tmp_path: Pat
     _git(repo, "worktree", "add", "-q", str(worktree), "-b", "other")
     assert repo_toplevel(cwd=worktree) == worktree.resolve()
     assert repo_toplevel(cwd=worktree) != repo_toplevel(cwd=repo)
+
+
+def test_current_head_is_the_full_commit_sha(repo: Path) -> None:
+    """current_head returns HEAD's full 40-character sha."""
+    head = current_head(cwd=repo)
+    assert head is not None and len(head) == 40
+    assert (
+        head
+        == subprocess.run(
+            ["git", "rev-parse", "HEAD"], cwd=repo, capture_output=True, text=True, check=True
+        ).stdout.strip()
+    )
+
+
+def test_current_head_is_none_in_a_repo_with_no_commits(tmp_path: Path) -> None:
+    """A freshly initialised repo has no HEAD yet, so current_head is None, not an error."""
+    _git(tmp_path, "init", "-q")
+    assert current_head(cwd=tmp_path) is None

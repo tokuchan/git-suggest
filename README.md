@@ -81,7 +81,8 @@ git-suggest -R LAZYGIT_PENDING_COMMIT
 
 A **clue** is a short note an agent (or you) leaves for the *next* commit
 message, saying *why* a change was made, which a diff can't show. `draft`
-will fold clues into its prompt as author-supplied intent (ADR 0029).
+folds this repo's clues into its prompt as author-supplied intent (ADR 0029),
+automatically: no flag needed for `git-suggest` or `git-suggest draft`.
 
 ```sh
 git-suggest clue add -m "Reverts formatting only; no logic change."
@@ -92,8 +93,11 @@ git-suggest clue rm 3 4                     # by id
 git-suggest clue clear                      # everything for this repo
 ```
 
-- **One-shot** (default): meant for one commit. Once a draft has used it, it
-  expires after HEAD moves on. **Durable** (`--durable`): stays until removed.
+- **One-shot** (default): meant for one commit. `git-suggest --commit` or
+  `--edit` deletes it once the commit succeeds. When you only *print* a
+  suggestion (e.g. from lazygit), git-suggest can't see whether you
+  committed, so it records HEAD on the clue and deletes it on a later run
+  once HEAD has moved on. **Durable** (`--durable`): stays until removed.
 - **Scope**: the repo you run it in (each linked worktree is its own scope),
   optionally narrowed with `--path` to a repo-relative path prefix, matched
   by path segment (`src/a` covers `src/a/x.py`, not `src/ab/x.py`).

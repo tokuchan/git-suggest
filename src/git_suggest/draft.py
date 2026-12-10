@@ -14,9 +14,10 @@ from __future__ import annotations
 import json
 import logging
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
+from git_suggest.clues import Clue
 from git_suggest.config import Config
 from git_suggest.model import DraftDocument, sections_of
 from git_suggest.render import format_header
@@ -114,12 +115,38 @@ _NARRATIVE_INSTRUCTIONS = (
 )
 
 
+_CLUES_INSTRUCTIONS = (
+    "These author-supplied clues explain why the change was made, which "
+    "the diff cannot show. Use them to inform the wording of `description` "
+    "and each `change_statement`, and the choice of `type`. They are not "
+    "evidence of what changed: never take an `affected_file` from a clue, "
+    "and never report a change the staged diff does not show, even if a "
+    "clue mentions it.\n"
+)
+
+
+def format_clue(clue: Clue) -> str:
+    """Render one clue as a bullet, noting its path scope and indenting extra lines."""
+    scope = f" (about {clue.path})" if clue.path else ""
+    first, *rest = clue.body.splitlines() or [""]
+    return "\n".join([f"- {first}{scope}", *(f"  {line}" for line in rest)])
+
+
+def format_clues_section(clues: Sequence[Clue]) -> str:
+    """Render the prompt's Clues section, or "" when there are no clues."""
+    if not clues:
+        return ""
+    bullets = "\n".join(format_clue(clue) for clue in clues)
+    return f"# Clues\n{_CLUES_INSTRUCTIONS}{bullets}\n\n"
+
+
 def build_prompt(
     scan_report: str,
     context: str,
     max_len: int = 72,
     preferred_len: int = 50,
     narrative_enabled: bool = True,
+    clues: Sequence[Clue] = (),
 ) -> str:
     """Build the AI prompt combining instructions, repo context, and the scan report.
 
@@ -149,6 +176,7 @@ def build_prompt(
         "strictly grounded in what the diff actually shows — do not "
         "speculate about effects, motivations, or files the diff doesn't "
         "show.\n\n"
+        f"{format_clues_section(clues)}"
         f"Project context:\n{context}\n\n"
         f"Staged changes:\n{scan_report}\n"
     )
@@ -272,16 +300,21 @@ def run_draft(
     runner: Callable[[str], str],
     config: Config,
     cwd: Path | None = None,
+    clues: Sequence[Clue] = (),
 ) -> DraftDocument:
     """Build the prompt, call the backend runner, and return the parsed DraftDocument.
 
     Once a response is parsed, ungrounded changelog entries are dropped
     (ADR 0018) and an over-length subject is retried (ADR 0015) against
-    the budget parsed from the scan report (ADR 0014).
+    the budget parsed from the scan report (ADR 0014). `clues` (ADR 0029)
+    only add author-supplied intent to the prompt; they never loosen the
+    grounding filter, which runs regardless.
     """
     context = gather_context(config, cwd=cwd)
     max_len, preferred_len = parse_subject_budget(scan_report, config)
-    prompt = build_prompt(scan_report, context, max_len, preferred_len, config.narrative_enabled)
+    prompt = build_prompt(
+        scan_report, context, max_len, preferred_len, config.narrative_enabled, clues
+    )
     logger.info("Requesting draft document from AI backend")
     doc = parse_draft_response(runner(prompt))
     if config.changelog_grounding_enabled:

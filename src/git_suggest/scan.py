@@ -91,6 +91,14 @@ def current_branch(cwd: Path | None = None) -> str:
     return run_git("rev-parse", "--abbrev-ref", "HEAD", cwd=cwd).strip()
 
 
+def current_head(cwd: Path | None = None) -> str | None:
+    """Return HEAD's full sha, or None when there is no commit yet (a fresh `git init`)."""
+    try:
+        return run_git("rev-parse", "--verify", "HEAD", cwd=cwd).strip()
+    except subprocess.CalledProcessError:
+        return None
+
+
 def absolute_git_dir(cwd: Path | None = None) -> Path:
     """Return the absolute path to the current repo's git directory.
 

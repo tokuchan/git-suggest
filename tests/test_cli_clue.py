@@ -10,6 +10,7 @@ from click.testing import CliRunner
 from git_suggest.cli import main
 from git_suggest.clues import add_clue, list_clues, open_store
 from git_suggest.config import Config
+from git_suggest.model import ChangelogSections, CommitType, DraftDocument
 
 
 @pytest.fixture
@@ -193,3 +194,112 @@ def test_clue_commands_outside_a_repo_fail_cleanly(
     result = CliRunner().invoke(main, ["clue", "list"])
     assert result.exit_code != 0
     assert "git repository" in result.output
+
+
+@pytest.fixture
+def drafting_repo(clue_repo: Path, monkeypatch: pytest.MonkeyPatch) -> dict:
+    """clue_repo plus a commit, a staged change, and a stub backend that records its prompts."""
+    for args in (
+        ["config", "user.email", "t@example.com"],
+        ["config", "user.name", "Test"],
+    ):
+        subprocess.run(["git", *args], cwd=clue_repo, check=True)
+    (clue_repo / "existing.txt").write_text("one\n")
+    subprocess.run(["git", "add", "existing.txt"], cwd=clue_repo, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "initial"], cwd=clue_repo, check=True)
+    (clue_repo / "existing.txt").write_text("one\ntwo\n")
+    subprocess.run(["git", "add", "existing.txt"], cwd=clue_repo, check=True)
+
+    prompts: list[str] = []
+    draft_json = DraftDocument(
+        type=CommitType.FEAT, scope="cli", description="x", changelog=ChangelogSections()
+    ).model_dump_json()
+
+    def runner(prompt: str) -> str:
+        prompts.append(prompt)
+        return draft_json
+
+    monkeypatch.setattr("git_suggest.cli.require_backend_runner", lambda config: runner)
+    return {"repo": clue_repo, "prompts": prompts, "db": clue_repo.parent / "data" / "clues.db"}
+
+
+def _head(repo: Path) -> str:
+    out = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=repo, capture_output=True, text=True, check=True
+    )
+    return out.stdout.strip()
+
+
+def _stored(drafting_repo: dict) -> list:
+    with closing(open_store(drafting_repo["db"])) as conn:
+        return list_clues(conn, str(drafting_repo["repo"].resolve()))
+
+
+def test_draft_subcommand_puts_clues_in_the_prompt_and_marks_one_shot_used(
+    drafting_repo: dict,
+) -> None:
+    """`draft` sends the repo's clues to the backend and stamps the one-shot ones with HEAD."""
+    CliRunner().invoke(main, ["clue", "add", "-m", "Because of the retry bug."])
+    result = CliRunner().invoke(main, ["draft"], input="## existing.txt\n+two")
+    assert result.exit_code == 0
+    assert "Because of the retry bug." in drafting_repo["prompts"][0]
+    assert _stored(drafting_repo)[0].used_at_head == _head(drafting_repo["repo"])
+
+
+def test_draft_subcommand_creates_no_store_when_there_are_no_clues(drafting_repo: dict) -> None:
+    """Running `draft` with no clue store never creates one just by looking."""
+    result = CliRunner().invoke(main, ["draft"], input="## existing.txt\n+two")
+    assert result.exit_code == 0
+    assert not drafting_repo["db"].exists()
+    assert "Clues" not in drafting_repo["prompts"][0]
+
+
+def test_bare_command_only_includes_clues_whose_path_matches_a_staged_file(
+    drafting_repo: dict,
+) -> None:
+    """The bare command scopes clues by the really-staged paths (existing.txt here)."""
+    CliRunner().invoke(
+        main, ["clue", "add", "-m", "About the staged file.", "--path", "existing.txt"]
+    )
+    CliRunner().invoke(main, ["clue", "add", "-m", "About something else.", "--path", "other"])
+    result = CliRunner().invoke(main, [])
+    assert result.exit_code == 0
+    assert "About the staged file." in drafting_repo["prompts"][0]
+    assert "About something else." not in drafting_repo["prompts"][0]
+
+
+def test_bare_command_printing_a_suggestion_keeps_the_clue_but_marks_it_used(
+    drafting_repo: dict,
+) -> None:
+    """The print-only (lazygit) flow can't see a commit happen, so the clue stays, marked used."""
+    CliRunner().invoke(main, ["clue", "add", "-m", "Keep me for now."])
+    CliRunner().invoke(main, [])
+    (clue,) = _stored(drafting_repo)
+    assert clue.used_at_head == _head(drafting_repo["repo"])
+
+
+def test_bare_commit_deletes_used_one_shot_clues_but_keeps_durable_ones(
+    drafting_repo: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """After `--commit` succeeds the used one-shot clue is gone; a durable clue stays."""
+    CliRunner().invoke(main, ["clue", "add", "-m", "Once only."])
+    CliRunner().invoke(main, ["clue", "add", "-m", "Always true.", "--durable"])
+    monkeypatch.setattr("git_suggest.cli.commit_with_message", lambda message, edit: None)
+    result = CliRunner().invoke(main, ["--commit"])
+    assert result.exit_code == 0
+    assert [clue.body for clue in _stored(drafting_repo)] == ["Always true."]
+
+
+def test_bare_commit_that_fails_keeps_the_clues(
+    drafting_repo: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """If the commit fails (or the editor is aborted) no clue is deleted."""
+
+    def failing_commit(message: str, edit: bool) -> None:
+        raise subprocess.CalledProcessError(1, ["git", "commit"])
+
+    CliRunner().invoke(main, ["clue", "add", "-m", "Do not lose me."])
+    monkeypatch.setattr("git_suggest.cli.commit_with_message", failing_commit)
+    result = CliRunner().invoke(main, ["--commit"])
+    assert result.exit_code != 0
+    assert [clue.body for clue in _stored(drafting_repo)] == ["Do not lose me."]

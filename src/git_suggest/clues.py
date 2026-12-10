@@ -7,12 +7,19 @@ Standard-library `sqlite3` only; no new dependency.
 
 from __future__ import annotations
 
+import logging
 import sqlite3
+import subprocess
 from collections.abc import Sequence
+from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict
+
+from git_suggest.scan import current_head, repo_toplevel
+
+logger = logging.getLogger(__name__)
 
 _CREATE_TABLE = """
 CREATE TABLE IF NOT EXISTS clues (
@@ -157,3 +164,55 @@ def expire_stale(conn: sqlite3.Connection, repo: str, head: str) -> None:
         (repo, head),
     )
     conn.commit()
+
+
+def load_draft_clues(
+    db_path: Path, staged_paths: Sequence[str], cwd: Path | None = None
+) -> list[Clue]:
+    """Return the clues `draft` should use for the repo at `cwd`, expiring stale ones first.
+
+    No store file, or no git repository, simply means no clues, and
+    nothing is created (ADR 0029). When there is a HEAD, one-shot clues
+    already used at some other HEAD are deleted before selection.
+    """
+    if not db_path.is_file():
+        return []
+    try:
+        repo = str(repo_toplevel(cwd))
+    except (subprocess.CalledProcessError, FileNotFoundError):
+        return []
+    head = current_head(cwd)
+    with closing(open_store(db_path)) as conn:
+        if head is not None:
+            expire_stale(conn, repo, head)
+        clues = select_clues(conn, repo, sorted(staged_paths))
+    logger.info("Using %d clue(s) from the clue store", len(clues))
+    return clues
+
+
+def _one_shot_ids(clues: Sequence[Clue]) -> list[int]:
+    """The ids of the non-durable clues among `clues`."""
+    return [clue.id for clue in clues if not clue.durable]
+
+
+def record_clues_used(db_path: Path, clues: Sequence[Clue], cwd: Path | None = None) -> None:
+    """Stamp the one-shot clues just used with the current HEAD, so they can expire later.
+
+    Does nothing (and creates nothing) when no one-shot clue was used, or
+    when there is no HEAD yet to record.
+    """
+    ids = _one_shot_ids(clues)
+    head = current_head(cwd)
+    if not ids or head is None:
+        return
+    with closing(open_store(db_path)) as conn:
+        mark_used(conn, ids, head)
+
+
+def delete_used_clues(db_path: Path, clues: Sequence[Clue]) -> None:
+    """Delete the one-shot clues among `clues` (called once a commit using them succeeded)."""
+    ids = _one_shot_ids(clues)
+    if not ids:
+        return
+    with closing(open_store(db_path)) as conn:
+        remove_clues(conn, ids)

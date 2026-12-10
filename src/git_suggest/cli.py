@@ -28,12 +28,15 @@ from git_suggest.clues import (
     Clue,
     add_clue,
     clear_clues,
+    delete_used_clues,
     list_clues,
+    load_draft_clues,
     open_store,
+    record_clues_used,
     remove_clues,
 )
 from git_suggest.config import Config, clue_store_path, get_config
-from git_suggest.draft import run_draft
+from git_suggest.draft import run_draft, staged_files_in_report
 from git_suggest.logging_utils import (
     log_output_context,
     select_output_mode,
@@ -243,13 +246,28 @@ def as_click_errors(runner: Callable[[str], str]) -> Callable[[str], str]:
     return run
 
 
+def draft_with_clues(scan_report: str, config: Config) -> tuple[DraftDocument, list[Clue]]:
+    """Run draft's pipeline with this repo's clues (ADR 0029); also return the clues it used.
+
+    The one-shot clues used are stamped with HEAD only after the backend
+    succeeded, so a failed draft doesn't consume them.
+    """
+    db_path = clue_store_path(config)
+    clues = load_draft_clues(db_path, sorted(staged_files_in_report(scan_report)))
+    doc = run_draft(scan_report, require_backend_runner(config), config, clues=clues)
+    record_clues_used(db_path, clues)
+    return doc, clues
+
+
 def draft_document_from_scan(scan_report: str, config: Config) -> DraftDocument:
     """Run draft's context+prompt+backend pipeline for a given scan report."""
-    return run_draft(scan_report, require_backend_runner(config), config)
+    return draft_with_clues(scan_report, config)[0]
 
 
-def chain_scan_draft_render(config: Config, reference: str | None = None) -> str | None:
-    """Run scan -> draft -> render in-process, and return the rendered message.
+def chain_scan_draft_render(
+    config: Config, reference: str | None = None
+) -> tuple[str, list[Clue]] | None:
+    """Run scan -> draft -> render in-process; return the rendered message and the clues used.
 
     Returns None (without ever calling the AI backend) when there are no
     staged changes to describe. Progress is reported purely via logging,
@@ -263,7 +281,7 @@ def chain_scan_draft_render(config: Config, reference: str | None = None) -> str
     if not scan_report.strip():
         return None
     logger.info("Entering draft")
-    doc = draft_document_from_scan(scan_report, config)
+    doc, clues = draft_with_clues(scan_report, config)
     logger.info("Leaving draft")
     logger.info("Entering render")
     message = render_commit_message(
@@ -273,7 +291,7 @@ def chain_scan_draft_render(config: Config, reference: str | None = None) -> str
         indent=config.changelog_entry_indent,
     )
     logger.info("Leaving render")
-    return message
+    return message, clues
 
 
 def print_message(message: str, style: str) -> None:
@@ -357,12 +375,14 @@ def main(
     resolved_reference = resolve_reference(reference, branch_reference)
     resolved_output = resolve_output_target(output_path, output_repo_path)
     with log_output_context(mode):
-        message = chain_scan_draft_render(config, reference=resolved_reference)
-    if message is None:
+        drafted = chain_scan_draft_render(config, reference=resolved_reference)
+    if drafted is None:
         click.echo(_NO_STAGED_CHANGES_MESSAGE, err=True)
         return
+    message, used_clues = drafted
     if edit or do_commit:
         commit_with_message(message, edit=edit)
+        delete_used_clues(clue_store_path(config), used_clues)
     elif resolved_output is not None:
         write_output(message, resolved_output, append)
     else:
