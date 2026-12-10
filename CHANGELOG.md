@@ -7,6 +7,74 @@ This project uses [CalVer](https://calver.org/) (`YY.MM.patch`), not semver.
 
 ## [Unreleased]
 
+### Added
+- **src/git_suggest/clues.py**:
+    Added a SQLite-backed clue store with add, list, remove, clear,
+    selection by path segment, and lazy HEAD-based expiry of one-shot
+    clues.
+- **src/git_suggest/cli.py**:
+    Added a clue command group with add, list, rm and clear subcommands,
+    and wired clues into the draft and bare commands, deleting used
+    one-shot clues after a successful commit.
+- **src/git_suggest/draft.py**:
+    Added a Clues section to the prompt and a cap on the tracked-file
+    listing in the gathered context.
+- **src/git_suggest/scan.py**:
+    Added apply_scan_budget, which replaces diffs past the
+    scan_max_chars budget with diff-omitted stubs, plus current_head and
+    repo_toplevel helpers.
+- **src/git_suggest/config.py**:
+    Added the context_file_listing_max_chars, scan_max_chars and
+    clue_db_path settings and a clue_store_path helper.
+- **src/git_suggest/backends.py**:
+    Added a BackendError that reports the backend, exit status, prompt
+    size and stderr when a backend CLI fails.
+- **docs/adr/0029-clues-in-sqlite-store.md**:
+    Added ADR 0029 describing the clue store, scoping, lifetimes and
+    prompt use.
+- **docs/adr/0030-opt-in-scan-size-cap.md**:
+    Added ADR 0030 describing the opt-in scan_max_chars cap.
+- **tests/test_cli_clue.py**:
+    Added CLI tests for the clue subcommands and for clue use by draft
+    and the bare command.
+- **tests/test_clues.py**:
+    Added tests for the clue store, path-segment selection, and expiry.
+
+### Changed
+- **src/git_suggest/draft.py**:
+    Extended the entry header pattern to recognise diff-omitted stubs so
+    their files still ground changelog entries.
+- **docs/adr/0004-full-diff-for-source-filenames-for-binary.md**:
+    Marked ADR 0004 as partially superseded by ADR 0030.
+- **README.md**:
+    Documented clues, large-change settings, and the new configuration
+    keys.
+- **CONTEXT.md**:
+    Defined the Clue and Clue store terms and the clue subcommand.
+- **src/git_suggest/cli.py**:
+    Converted backend failures into readable click errors and documented
+    the new settings in the help text.
+- **tests/conftest.py**:
+    Added an autouse fixture that points the CLI config at a throwaway
+    clue store.
+- **uv.lock**:
+    Updated the lock revision and the git-suggest version to 26.10.2.
+- **tests/test_backends.py**:
+    Added tests for BackendError messages.
+- **tests/test_cli.py**:
+    Added tests for backend failure errors and scan_max_chars through
+    the CLI.
+- **tests/test_config.py**:
+    Added tests for the clue_db_path and scan_max_chars defaults and
+    clue_store_path.
+- **tests/test_draft.py**:
+    Added tests for the Clues prompt section, listing caps, and
+    grounding of diff-omitted files.
+- **tests/test_scan.py**:
+    Added tests for apply_scan_budget, repo_toplevel, and current_head.
+- **tests/test_scan_ref.py**:
+    Added a test that scan-ref honours scan_max_chars.
+
 ## [26.10.0] - 2026-10-01
 
 ### Added
