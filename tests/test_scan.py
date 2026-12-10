@@ -8,6 +8,7 @@ import pytest
 from git_suggest.config import Config
 from git_suggest.scan import (
     absolute_git_dir,
+    apply_scan_budget,
     build_scan_report,
     current_branch,
     current_head,
@@ -200,3 +201,122 @@ def test_current_head_is_none_in_a_repo_with_no_commits(tmp_path: Path) -> None:
     """A freshly initialised repo has no HEAD yet, so current_head is None, not an error."""
     _git(tmp_path, "init", "-q")
     assert current_head(cwd=tmp_path) is None
+
+
+def _golden_repo(tmp_path: Path) -> Path:
+    """A fixed three-file staged change (two text, one binary) with deterministic blob hashes."""
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "config", "user.email", "t@e.com")
+    _git(tmp_path, "config", "user.name", "T")
+    (tmp_path / "a.txt").write_text("one\n")
+    (tmp_path / "b.txt").write_text("alpha\nbeta\n")
+    _git(tmp_path, "add", ".")
+    _git(tmp_path, "commit", "-q", "-m", "i")
+    (tmp_path / "a.txt").write_text("one\ntwo\nthree\n")
+    (tmp_path / "b.txt").write_text("alpha\n")
+    (tmp_path / "c.bin").write_bytes(b"\x00\x01\x02")
+    _git(tmp_path, "add", "-A")
+    return tmp_path
+
+
+_GOLDEN_REPORT = (
+    "# subject-budget: max=72 preferred=50\n\n"
+    "## a.txt\n\ndiff --git a/a.txt b/a.txt\nindex 5626abf..4cb29ea 100644\n"
+    "--- a/a.txt\n+++ b/a.txt\n@@ -1 +1,3 @@\n one\n+two\n+three\n\n\n"
+    "## b.txt\n\ndiff --git a/b.txt b/b.txt\nindex fbbee86..4a58007 100644\n"
+    "--- a/b.txt\n+++ b/b.txt\n@@ -1,2 +1 @@\n alpha\n-beta\n\n\n"
+    "## c.bin (binary file, content omitted)"
+)
+
+
+def test_default_scan_report_is_byte_identical_to_the_pre_cap_output(tmp_path: Path) -> None:
+    """Regression (ADR 0004/0030): scan_max_chars=0 leaves the report exactly as it always was."""
+    repo = _golden_repo(tmp_path)
+    assert build_scan_report(cwd=repo, config=Config()) == _GOLDEN_REPORT
+
+
+def test_scan_report_unchanged_when_it_fits_within_a_cap(tmp_path: Path) -> None:
+    """A generous scan_max_chars changes nothing: truncation only starts once it is exceeded."""
+    repo = _golden_repo(tmp_path)
+    assert build_scan_report(cwd=repo, config=Config(scan_max_chars=100_000)) == _GOLDEN_REPORT
+
+
+def test_scan_report_degrades_files_past_the_budget_in_order(tmp_path: Path) -> None:
+    """Over budget, files keep full hunks in order until it is spent; the rest become stubs."""
+    repo = _golden_repo(tmp_path)
+    first_entry = _GOLDEN_REPORT.split("\n\n## b.txt")[0].split("\n\n", 1)[1]
+    report = build_scan_report(cwd=repo, config=Config(scan_max_chars=len(first_entry)))
+    assert "+two" in report  # a.txt, first in order, kept in full
+    assert "## b.txt (diff omitted: 1 lines changed)" in report  # b.txt: 0 added + 1 deleted
+    assert "-beta" not in report
+    assert "## c.bin (binary file, content omitted)" in report  # binary entries unchanged
+
+
+# (path, is_binary, lines changed): the shape apply_scan_budget takes alongside the entries.
+_FILES = [("a.py", False, 3), ("b.py", False, 4), ("c.png", True, 0), ("d.py", False, 5)]
+_ENTRIES = [
+    "## a.py\n\n" + "A" * 10,
+    "## b.py\n\n" + "B" * 10,
+    "## c.png (binary file, content omitted)",
+    "## d.py\n\n" + "D" * 10,
+]
+_TEXT_LEN = len(_ENTRIES[0]) + len(_ENTRIES[1]) + len(_ENTRIES[3])
+
+
+def test_apply_scan_budget_zero_means_unlimited() -> None:
+    """A cap of 0 (the default) returns the entries untouched."""
+    assert apply_scan_budget(_FILES, _ENTRIES, 0) == _ENTRIES
+
+
+def test_apply_scan_budget_exactly_at_the_cap_is_unchanged() -> None:
+    """Text entries totalling exactly the cap still fit, so nothing is degraded."""
+    assert apply_scan_budget(_FILES, _ENTRIES, _TEXT_LEN) == _ENTRIES
+
+
+def test_apply_scan_budget_one_char_over_degrades_only_the_tail() -> None:
+    """One character over the cap degrades the last text file but keeps earlier ones whole."""
+    result = apply_scan_budget(_FILES, _ENTRIES, _TEXT_LEN - 1)
+    assert result[:3] == _ENTRIES[:3]
+    assert result[3] == "## d.py (diff omitted: 5 lines changed)"
+
+
+def test_apply_scan_budget_degrades_every_text_file_after_the_first_that_does_not_fit() -> None:
+    """Once the budget is spent, all later text files degrade, even ones small enough to fit."""
+    small_then_big_then_small = ["## a\n\nAAAAA", "## b\n\n" + "B" * 50, "## c\n\nC"]
+    files = [("a", False, 1), ("b", False, 2), ("c", False, 3)]
+    result = apply_scan_budget(files, small_then_big_then_small, 20)
+    assert result == [
+        "## a\n\nAAAAA",
+        "## b (diff omitted: 2 lines changed)",
+        "## c (diff omitted: 3 lines changed)",
+    ]
+
+
+def test_apply_scan_budget_a_first_file_over_budget_degrades_everything_but_binaries() -> None:
+    """If even the first text file exceeds the cap, all text files become stubs."""
+    result = apply_scan_budget(_FILES, _ENTRIES, 1)
+    assert result == [
+        "## a.py (diff omitted: 3 lines changed)",
+        "## b.py (diff omitted: 4 lines changed)",
+        _ENTRIES[2],
+        "## d.py (diff omitted: 5 lines changed)",
+    ]
+
+
+def test_apply_scan_budget_warns_naming_each_degraded_file(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A warning names every file whose diff was dropped, so the user can see what was lost."""
+    with caplog.at_level("WARNING"):
+        apply_scan_budget(_FILES, _ENTRIES, 1)
+    warning = " ".join(record.message for record in caplog.records if record.levelname == "WARNING")
+    for path in ("a.py", "b.py", "d.py"):
+        assert path in warning
+    assert "c.png" not in warning
+
+
+def test_apply_scan_budget_a_file_that_exactly_fills_the_budget_is_kept() -> None:
+    """A text file whose entry equals the remaining budget is kept; only the next one degrades."""
+    result = apply_scan_budget(_FILES, _ENTRIES, len(_ENTRIES[0]))
+    assert result[0] == _ENTRIES[0]
+    assert result[1] == "## b.py (diff omitted: 4 lines changed)"

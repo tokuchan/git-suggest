@@ -446,3 +446,22 @@ def test_a_clue_naming_an_unstaged_file_never_yields_a_changelog_entry_for_it(
         for _, entries in sections_of(doc.changelog)
         for entry in entries
     )
+
+
+def test_staged_files_in_report_recognises_a_diff_omitted_stub_by_its_bare_path() -> None:
+    """ADR 0018 x ADR 0030: a degraded file must still ground its changelog entries."""
+    report = (
+        "# subject-budget: max=72 preferred=50\n\n"
+        "## src/kept.py\n\ndiff --git a/src/kept.py b/src/kept.py\n+x\n\n"
+        "## src/big file.py (diff omitted: 1500 lines changed)\n\n"
+        "## logo.png (binary file, content omitted)"
+    )
+    assert staged_files_in_report(report) == {"src/kept.py", "src/big file.py", "logo.png"}
+
+
+def test_a_degraded_file_still_keeps_its_grounded_changelog_entry() -> None:
+    """End to end: an entry for a diff-omitted file survives the grounding filter."""
+    report = "## src/app.py (diff omitted: 900 lines changed)"
+    doc = DraftDocument.model_validate_json(_draft_json())  # entry for src/app.py
+    kept = drop_ungrounded_changelog_entries(doc, staged_files_in_report(report))
+    assert [entry.affected_file for entry in kept.changelog.fixed] == ["src/app.py"]

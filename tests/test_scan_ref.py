@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from git_suggest.config import Config
 from git_suggest.scan_ref import build_ref_scan_report, diff_args_for_refspec, is_range
 
 
@@ -70,3 +71,10 @@ def test_build_ref_scan_report_embeds_subject_budget_line(repo: Path) -> None:
     """scan-ref's report starts with the same subject-budget line as staged scan."""
     report = build_ref_scan_report("HEAD", cwd=repo)
     assert report.startswith("# subject-budget: max=72 preferred=50\n\n")
+
+
+def test_ref_scan_report_honours_scan_max_chars_like_staged_scan(repo: Path) -> None:
+    """scan-ref shares build_report, so the opt-in cap (ADR 0030) degrades its diffs too."""
+    report = build_ref_scan_report("HEAD", cwd=repo, config=Config(scan_max_chars=1))
+    assert "## existing.txt (diff omitted: 1 lines changed)" in report
+    assert "+line two" not in report

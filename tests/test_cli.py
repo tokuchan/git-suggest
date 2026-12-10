@@ -533,3 +533,16 @@ def test_release_command_stamps_and_prints_version(
     assert "26.09.0" in result.output
     text = (tmp_path / "CHANGELOG.md").read_text()
     assert "## [26.09.0] -" in text
+
+
+def test_scan_command_degrades_diffs_when_scan_max_chars_is_configured(
+    staged_repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """End to end: a configured scan_max_chars makes `scan` stub oversized diffs (ADR 0030)."""
+    from git_suggest.config import Config
+
+    monkeypatch.setattr("git_suggest.scan.get_config", lambda: Config(scan_max_chars=1))
+    result = CliRunner().invoke(main, ["scan"])
+    assert result.exit_code == 0
+    assert "## existing.txt (diff omitted: 1 lines changed)" in result.output
+    assert "+line two" not in result.output

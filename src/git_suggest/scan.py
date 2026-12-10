@@ -57,6 +57,12 @@ def parse_numstat_line(line: str) -> tuple[str, bool]:
     return path, added == "-"
 
 
+def parse_numstat_changes(line: str) -> int:
+    """Return the lines changed (added + deleted) on one numstat line; 0 for a binary file."""
+    added, deleted, _path = line.split("\t", 2)
+    return 0 if added == "-" else int(added) + int(deleted)
+
+
 def diff_files(diff_args: list[str], cwd: Path | None = None) -> list[tuple[str, bool]]:
     """Return (path, is_binary) for every file in the given diff, in git's reported order."""
     lines = [line for line in diff_numstat(diff_args, cwd=cwd).splitlines() if line]
@@ -84,6 +90,53 @@ def format_entry(diff_args: list[str], path: str, is_binary: bool, cwd: Path | N
     if is_binary:
         return format_binary_entry(path)
     return format_text_entry(diff_args, path, cwd=cwd)
+
+
+def format_omitted_entry(path: str, changed: int) -> str:
+    """Render a text file whose diff was dropped to fit scan_max_chars (ADR 0030)."""
+    return f"## {path} (diff omitted: {changed} lines changed)"
+
+
+def apply_scan_budget(
+    files: list[tuple[str, bool, int]], entries: list[str], max_chars: int
+) -> list[str]:
+    """Keep full hunks in order until `max_chars` is spent; stub every later text file (ADR 0030).
+
+    `files` holds (path, is_binary, lines changed) aligned with `entries`.
+    Only text entries count against the budget (binary entries are already
+    filename-only and always kept as is). A `max_chars` of 0 or less means
+    unlimited, and a report whose text entries already fit is returned
+    unchanged, so ADR 0004's behaviour holds unless the user opts in. Once
+    one text file doesn't fit, it and every later text file become stubs
+    that keep their `## <path>` header (ADR 0018 still recognises them).
+    """
+    text_total = sum(
+        len(entry) for (_, is_binary, _), entry in zip(files, entries, strict=True) if not is_binary
+    )
+    if max_chars <= 0 or text_total <= max_chars:
+        return entries
+    result: list[str] = []
+    degraded: list[str] = []
+    used = 0
+    spent = False
+    for (path, is_binary, changed), entry in zip(files, entries, strict=True):
+        if is_binary:
+            result.append(entry)
+            continue
+        if not spent and used + len(entry) <= max_chars:
+            used += len(entry)
+            result.append(entry)
+            continue
+        spent = True
+        degraded.append(path)
+        result.append(format_omitted_entry(path, changed))
+    logger.warning(
+        "Scan report exceeds scan_max_chars=%d; omitted the diff of %d file(s): %s",
+        max_chars,
+        len(degraded),
+        ", ".join(degraded),
+    )
+    return result
 
 
 def current_branch(cwd: Path | None = None) -> str:
@@ -153,10 +206,18 @@ def build_report(
     Shared by `scan` (staged changes) and `scan_ref.py` (ADR 0024, an
     arbitrary git ref/range) alike.
     """
-    files = diff_files(diff_args, cwd=cwd)
+    config = config or get_config()
+    numstat_lines = [line for line in diff_numstat(diff_args, cwd=cwd).splitlines() if line]
+    files = [parse_numstat_line(line) for line in numstat_lines]
     logger.info("Found %d file(s)", len(files))
     entries = [format_entry(diff_args, path, is_binary, cwd=cwd) for path, is_binary in files]
-    max_len, preferred_len = subject_budget(reference, config or get_config())
+    changes = [parse_numstat_changes(line) for line in numstat_lines]
+    sized_files = [
+        (path, is_binary, changed)
+        for (path, is_binary), changed in zip(files, changes, strict=True)
+    ]
+    entries = apply_scan_budget(sized_files, entries, config.scan_max_chars)
+    max_len, preferred_len = subject_budget(reference, config)
     budget_line = format_subject_budget_line(max_len, preferred_len)
     return "\n\n".join([budget_line, *entries])
 

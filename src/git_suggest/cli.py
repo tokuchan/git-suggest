@@ -109,6 +109,11 @@ overridable there):
   context_include_readme         include README in AI context (default: true)
   context_include_file_listing   include tracked-file listing (default: true)
   context_log_line_count         recent commits included as context (default: 20)
+  context_file_listing_max_chars cap on the tracked-file listing in context;
+                                 0 = unlimited (default: 20000)
+  scan_max_chars                 opt-in cap on full diff hunks in the scan
+                                 report; later files become "diff omitted"
+                                 stubs. 0 = unlimited (default: 0)
   output_style                   "auto" | "always" | "never" rich styling (default: "auto")
   subject_max_length             hard cap on the rendered subject line (default: 72)
   subject_preferred_length       preferred cap on the rendered subject line (default: 50)

@@ -108,6 +108,24 @@ git-suggest clue clear                      # everything for this repo
 The store is `~/.local/share/git-suggest/clues.db`, relocatable with the
 `clue_db_path` setting.
 
+## Large changes
+
+By default `scan` sends every text diff in full (ADR 0004), which can overrun
+an AI backend's prompt budget on a huge mechanical change (a reformat, a
+vendored update). Two settings bound the prompt:
+
+- `context_file_listing_max_chars` (default `20000`, `0` = unlimited) truncates
+  the tracked-file listing in `draft`'s context, noting how many files were
+  omitted.
+- `scan_max_chars` (default `0` = unlimited, so nothing changes unless you opt
+  in; ADR 0030) caps the full diff hunks. Files keep their full diff in order
+  until the budget is spent; every later text file becomes
+  `## <path> (diff omitted: N lines changed)`. The `## <path>` header stays, so
+  changelog entries for those files are still recognised (ADR 0018), and a
+  warning names each file that was degraded. Binary files are unaffected. It
+  applies to `scan-ref` as well. Pair it with a [clue](#clues) to tell the AI
+  what a degraded change *means*.
+
 ## Subject and body length
 
 The rendered subject line (reference prefix + `type(scope): description`)
@@ -161,6 +179,8 @@ subject_max_length = 72
 subject_preferred_length = 50
 subject_retry_attempts = 3
 body_wrap_width = 72
+context_file_listing_max_chars = 20000  # 0 = unlimited
+scan_max_chars = 0  # 0 = unlimited; >0 opts in to truncating huge diffs
 clue_db_path = "~/.local/share/git-suggest/clues.db"
 narrative_enabled = true
 bump_commit_message_template = "chore(release): bump version to {version}"

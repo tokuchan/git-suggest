@@ -104,3 +104,8 @@ def test_clue_store_path_expands_a_toml_override(tmp_path: Path) -> None:
 def test_clue_store_path_of_the_default_is_the_default_path() -> None:
     """With no override, clue_store_path is just the default location."""
     assert clue_store_path(Config()) == Config().clue_db_path
+
+
+def test_default_scan_max_chars_is_unlimited() -> None:
+    """scan_max_chars defaults to 0 (unlimited), so ADR 0004's behaviour holds unless opted in."""
+    assert Config().scan_max_chars == 0

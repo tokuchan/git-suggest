@@ -199,7 +199,8 @@ def parse_draft_response(raw: str) -> DraftDocument:
 
 
 _ENTRY_HEADER_PATTERN = re.compile(
-    r"^## (.+?)(?: \(binary file, content omitted\))?$", re.MULTILINE
+    r"^## (.+?)(?: \((?:binary file, content omitted|diff omitted: \d+ lines changed)\))?$",
+    re.MULTILINE,
 )
 
 
