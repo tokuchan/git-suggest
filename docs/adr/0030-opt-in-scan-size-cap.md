@@ -5,7 +5,7 @@
 
 ADR 0004 traded report size for correctness and fixed no limit. A large
 changeset (a mechanical reformat, a vendored update) can then overrun the AI
-backend's prompt budget, and with ADR 0020 clues an agent can supply the
+backend's prompt budget, and with ADR 0029 clues an agent can supply the
 meaning that the diff would otherwise carry.
 
 New `Config` field `scan_max_chars` (default 0, meaning unlimited, so ADR

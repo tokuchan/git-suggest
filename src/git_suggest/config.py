@@ -36,6 +36,10 @@ class Config(BaseModel):
     changelog_entry_indent: int = 4
     changelog_grounding_enabled: bool = True
     clue_db_path: Path = Path.home() / ".local" / "share" / "git-suggest" / "clues.db"
+    narrative_enabled: bool = True
+    bump_commit_message_template: str = "chore(release): bump version to {version}"
+    changelog_commit_message_template: str = "docs(changelog): log {description}"
+    release_commit_message_template: str = "docs(changelog): release {version}"
 
 
 def clue_store_path(config: Config) -> Path:

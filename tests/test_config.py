@@ -57,9 +57,19 @@ def test_default_changelog_grounding_enabled() -> None:
 
 
 def test_default_clue_db_path_is_under_xdg_data_home() -> None:
-    """The clue store defaults to ~/.local/share/git-suggest/clues.db, per ADR 0020."""
+    """The clue store defaults to ~/.local/share/git-suggest/clues.db, per ADR 0029."""
     expected = Path.home() / ".local" / "share" / "git-suggest" / "clues.db"
     assert Config().clue_db_path == expected
+
+
+def test_default_narrative_enabled() -> None:
+    """draft's narrative instruction defaults on, per ADR 0020."""
+    assert Config().narrative_enabled is True
+
+
+def test_default_bump_commit_message_template() -> None:
+    """bump's commit message template defaults per ADR 0021."""
+    assert Config().bump_commit_message_template == "chore(release): bump version to {version}"
 
 
 # Only fields with simple, independently-generatable values are exercised here;

@@ -1,4 +1,4 @@
-"""Tests for the `clue` subcommand group (ADR 0020), driven through the CLI."""
+"""Tests for the `clue` subcommand group (ADR 0029), driven through the CLI."""
 
 import subprocess
 from contextlib import closing

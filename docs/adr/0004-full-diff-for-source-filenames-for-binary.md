@@ -1,4 +1,4 @@
-> Partially superseded by ADR 0021: truncation is now available but opt-in
+> Partially superseded by ADR 0030: truncation is now available but opt-in
 > (`scan_max_chars`, default 0 = unlimited), so this ADR still describes the default.
 
 # scan includes full diffs for source files, filenames only for binary files

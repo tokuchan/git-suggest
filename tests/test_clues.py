@@ -1,4 +1,4 @@
-"""Tests for the SQLite-backed clue store (ADR 0020)."""
+"""Tests for the SQLite-backed clue store (ADR 0029)."""
 
 import sqlite3
 import string

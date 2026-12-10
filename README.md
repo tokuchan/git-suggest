@@ -4,6 +4,8 @@ Generate a suggested git commit message from your **staged** changes:
 a conventional-commit header plus a Keep a Changelog-style body,
 drafted by shelling out to an AI CLI you already have installed.
 
+See [CHANGELOG.md](CHANGELOG.md) for this project's own release history.
+
 ## How it works
 
 1. **scan** — turns `git diff --cached` into a concise report (full diffs
@@ -11,7 +13,8 @@ drafted by shelling out to an AI CLI you already have installed.
 2. **draft** — sends the scan report plus repo context (tracked files,
    README, recent commit log) to an AI backend, and validates its
    response into a rigid JSON "draft document" (subject type/scope/
-   description, plus Keep a Changelog entries per category).
+   description, an optional narrative, plus Keep a Changelog entries per
+   category).
 3. **render** — turns a draft document into the final commit message
    (or, with `--changelog-only`, just the changelog body fragment).
 
@@ -78,7 +81,7 @@ git-suggest -R LAZYGIT_PENDING_COMMIT
 
 A **clue** is a short note an agent (or you) leaves for the *next* commit
 message, saying *why* a change was made, which a diff can't show. `draft`
-will fold clues into its prompt as author-supplied intent (ADR 0020).
+will fold clues into its prompt as author-supplied intent (ADR 0029).
 
 ```sh
 git-suggest clue add -m "Reverts formatting only; no logic change."
@@ -110,6 +113,15 @@ this directly and retries with a shorter `description` (up to 3 times) if
 the response comes back too long, falling back to the shortest attempt
 with a logged warning rather than failing outright. Changelog body bullets
 wrap at 72 columns with a hanging indent under the bullet's text.
+
+## Narrative
+
+`draft` also asks the AI backend for a `narrative`: a short paragraph
+starting with the literal phrase "In this commit", written in first-person
+active voice, describing the problem the commit solves and the intent
+behind its solution. `render` places it as the message's first paragraph,
+ahead of the changelog body; `--changelog-only` never includes it. Set
+`narrative_enabled = false` in the config file to stop asking for one.
 
 ## Output and logging
 
@@ -146,7 +158,51 @@ subject_preferred_length = 50
 subject_retry_attempts = 3
 body_wrap_width = 72
 clue_db_path = "~/.local/share/git-suggest/clues.db"
+narrative_enabled = true
+bump_commit_message_template = "chore(release): bump version to {version}"
+changelog_commit_message_template = "docs(changelog): log {description}"
+release_commit_message_template = "docs(changelog): release {version}"
 ```
+
+## Versioning
+
+This project's own version (`pyproject.toml`) follows CalVer: `YY.MM.patch`
+(e.g. `26.09.0`), where `patch` counts releases within that month and resets
+to `0` when the month changes. `git-suggest bump` computes, writes, and
+commits the next version; it's plain and reusable (it knows nothing about
+git push, branches, or remotes), so any project can call it directly:
+
+```sh
+git-suggest bump                       # bump ./pyproject.toml
+git-suggest bump --project-path path/to/pyproject.toml
+```
+
+## Changelog
+
+[CHANGELOG.md](CHANGELOG.md) follows Keep a Changelog, with an
+`## [Unreleased]` section at the top and dated release sections below it.
+Three subcommands manage it:
+
+```sh
+# Describe something that already happened (a fixup commit, a range of
+# work), instead of the currently staged diff:
+git-suggest scan-ref HEAD           # what HEAD itself changed vs. its parent
+git-suggest scan-ref HEAD~3..HEAD   # one flattened report for a whole range
+
+# Append a draft document's changelog entries into Unreleased, committing
+# the change itself:
+git-suggest scan | git-suggest draft | git-suggest changelog
+
+# When you're ready to cut a release: stamp Unreleased as a dated version,
+# fix up the footer's compare links, and commit:
+git-suggest release
+```
+
+`release` reads the current (already-bumped) version from pyproject.toml
+and prefers a matching release tag (`v<version>`) for its compare links,
+falling back to a commit SHA when no tag exists. It's deliberately
+decoupled from `bump` and the pre-push hook — run it only when you
+actually want to announce a release, not on every bumped push.
 
 ## Development
 
@@ -156,6 +212,20 @@ uv run pytest
 uv run ruff check .
 uv run ruff format .
 ```
+
+Run this once per clone to enable the tracked pre-push hook, which bumps
+the version automatically (ADR 0021):
+
+```sh
+git config core.hooksPath .githooks
+```
+
+It only acts on pushes to `master`, refuses to bump with a dirty working
+tree, and skips bumping when the version was already decided some other
+way (e.g. a previous bump-and-retry cycle). On a real bump it commits the
+change and aborts the push, asking you to run `git push` again — a
+commit made inside the hook can't retroactively join the push already in
+flight.
 
 Architecture decisions are recorded in `docs/adr/`; the project glossary is
 in `CONTEXT.md`. All changes must comport with every ADR as written.

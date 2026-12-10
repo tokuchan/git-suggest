@@ -1,4 +1,4 @@
-"""SQLite-backed store for agent-supplied clues (ADR 0020).
+"""SQLite-backed store for agent-supplied clues (ADR 0029).
 
 Clues are short, free-text notes an agent or person leaves for `draft` to
 fold into its prompt as author-supplied intent (see CONTEXT.md, "Clue").
@@ -112,7 +112,7 @@ def clear_clues(conn: sqlite3.Connection, repo: str) -> None:
 
 
 def select_clues(conn: sqlite3.Connection, repo: str, staged_paths: Sequence[str]) -> list[Clue]:
-    """Return repo-wide clues plus those whose path prefixes a staged file (ADR 0020).
+    """Return repo-wide clues plus those whose path prefixes a staged file (ADR 0029).
 
     Matching is by path *segment*, not raw string: a clue scoped to "src/a"
     matches a staged "src/a/b.py" or "src/a" itself, but never "src/ab/x".
@@ -149,7 +149,7 @@ def expire_stale(conn: sqlite3.Connection, repo: str, head: str) -> None:
     A durable clue is never deleted here. A one-shot clue not yet used
     (used_at_head still NULL) or used at the current head is kept; only
     once HEAD has moved past the commit that used it is it lazily expired
-    (ADR 0020 -- there is no git hook to catch this eagerly).
+    (ADR 0029 -- there is no git hook to catch this eagerly).
     """
     conn.execute(
         "DELETE FROM clues WHERE repo = ? AND durable = 0 "
